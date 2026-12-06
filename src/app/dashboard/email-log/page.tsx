@@ -9,6 +9,7 @@ import { CAMPAIGN_KIND_LABEL } from "@/lib/email-tracking";
 import { PageHeader } from "@/components/dashboard/PageHeader";
 import { EmptyState, Panel } from "@/components/dashboard/ui";
 import { formatDateTime } from "@/lib/format";
+import { CheckEmailConnection } from "@/components/dashboard/CheckEmailConnection";
 
 export const metadata: Metadata = { title: "Email Delivery" };
 
@@ -22,12 +23,31 @@ export default async function EmailLogPage() {
     include: { triggeredBy: { select: { name: true } } },
   });
 
+  // Is the most recent failure a login problem? That points at the mail settings, not at any member.
+  const loginFailure = await prisma.emailDelivery.findFirst({
+    where: { status: "FAILED", error: { contains: "authentication" } },
+    orderBy: { updatedAt: "desc" },
+    select: { updatedAt: true },
+  });
+  const lastDelivered = await prisma.emailDelivery.findFirst({ where: { status: "SENT" }, orderBy: { updatedAt: "desc" }, select: { updatedAt: true } });
+  const loginBroken = Boolean(loginFailure && (!lastDelivered || lastDelivered.updatedAt < loginFailure.updatedAt));
+
   return (
     <>
       <PageHeader
         title="Email delivery"
         subtitle="Follow up on the verse announcements, monthly top-10 emails and broadcasts: who received each one, and who didn't."
       />
+      {loginBroken && (
+        <div className="mb-5 rounded-xl bg-red-50 px-4 py-3 text-sm text-red-800">
+          <p className="font-semibold">The mail server is rejecting the app&apos;s login, so emails can&apos;t be sent.</p>
+          <p className="mt-1">
+            The email username or password saved in the server settings (<code>SMTP_USER</code> / <code>SMTP_PASS</code>) is wrong or has changed.
+            Update them, restart the app, press <strong>Check email connection</strong> below, then use <strong>Retry failed</strong> on the emails that didn&apos;t go out.
+          </p>
+        </div>
+      )}
+      <div className="mb-5"><CheckEmailConnection /></div>
       {!isEmailConfigured() && (
         <p className="mb-5 rounded-xl bg-amber-50 px-4 py-3 text-sm font-semibold text-amber-800">
           Email isn&apos;t set up on this server (the SMTP settings are missing), so nothing is being delivered. Add them in the hosting environment, then retry the failed emails below.

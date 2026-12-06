@@ -65,9 +65,19 @@ type SendArgs = {
   bcc?: string[];
 };
 
-export type DeliveryOutcome = { ok: boolean; error?: string };
+/** `fatal` marks a problem with the mail setup itself (e.g. a wrong password), not with one address. */
+export type DeliveryOutcome = { ok: boolean; error?: string; fatal?: boolean };
 
 const NOT_CONFIGURED = "Email isn't set up on this server (SMTP settings are missing).";
+
+const AUTH_FAILED =
+  "The mail server refused the app's login (535 Incorrect authentication data). The SMTP username or password in the server settings is wrong or has changed.";
+
+/** A login rejection, as opposed to a problem with one recipient. */
+function isAuthError(err: unknown) {
+  const e = err as { code?: string; responseCode?: number } | null;
+  return e?.code === "EAUTH" || e?.responseCode === 535 || e?.responseCode === 534;
+}
 
 const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err)).slice(0, 300);
 const addressOf = (a: string | { address?: string }) => (typeof a === "string" ? a : a.address ?? "").trim().toLowerCase();
@@ -115,10 +125,29 @@ export async function dispatchEmail({ to, subject, html, text, replyTo, bcc }: S
     } catch (err) {
       console.error(`[email] send failed for "${subject}":`, err);
       threw = true;
+      if (isAuthError(err)) {
+        // Wrong credentials fail every batch the same way, and each try is one
+        // more failed login against the mail server — so stop after the first.
+        for (const m of [...tracked].map((r) => r.toLowerCase())) {
+          if (!outcomes.get(m)?.ok) outcomes.set(m, { ok: false, error: AUTH_FAILED, fatal: true });
+        }
+        break;
+      }
       for (const m of members) outcomes.set(m, { ok: false, error: errorText(err) });
     }
   }
   return { configured: true, threw, outcomes };
+}
+
+/** Connects and logs in to the mail server without sending anything — for the admin's "Check email connection" button. */
+export async function checkSmtpConnection(): Promise<{ ok: true } | { ok: false; error: string }> {
+  if (!isEmailConfigured()) return { ok: false, error: NOT_CONFIGURED };
+  try {
+    await transport().verify();
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: isAuthError(err) ? AUTH_FAILED : errorText(err) };
+  }
 }
 
 /** Send one email over SMTP (bcc lists are split into batches). Never throws. */

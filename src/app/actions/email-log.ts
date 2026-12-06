@@ -5,7 +5,7 @@ import { redirect } from "next/navigation";
 import { prisma } from "@/lib/db";
 import { getCurrentUser } from "@/lib/session";
 import { ROLES } from "@/lib/roles";
-import { isEmailConfigured } from "@/lib/email";
+import { checkSmtpConnection, isEmailConfigured } from "@/lib/email";
 import { retryFailedDeliveries } from "@/lib/email-tracking";
 
 export type RetryState = { ok?: boolean; error?: string; message?: string } | null;
@@ -35,4 +35,14 @@ export async function retryEmailCampaign(_prev: RetryState, formData: FormData):
       ? `Delivered to all ${result.sent} recipient${result.sent === 1 ? "" : "s"} that failed.`
       : `Delivered ${result.sent} of ${result.retried}; ${stillFailing} still failing.`,
   };
+}
+
+export type ConnectionState = { ok?: boolean; error?: string } | null;
+
+/** Logs in to the mail server (sending nothing) so an admin can confirm the email settings work. */
+export async function testEmailConnection(): Promise<ConnectionState> {
+  const me = await getCurrentUser();
+  if (!me || !(me.role === ROLES.ADMIN || me.role === ROLES.EXECUTIVE)) redirect("/dashboard");
+  const result = await checkSmtpConnection();
+  return result.ok ? { ok: true } : { error: result.error };
 }
