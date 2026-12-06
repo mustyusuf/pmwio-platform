@@ -15,10 +15,8 @@ import { getPartners } from "@/lib/partners";
 export const dynamic = "force-dynamic";
 
 export default async function HomePage() {
-  const { albums, photos } = await getGalleryData();
-  const sc = await loadSiteContent();
+  const [{ albums, photos }, sc, { partners, supporters }] = await Promise.all([getGalleryData(), loadSiteContent(), getPartners()]);
   const stats = await impactStats(sc);
-  const { partners, supporters } = await getPartners();
   const partnerLogos = [...partners, ...supporters];
   const heroImage = sc.image("home.hero.image");
   const programs = resolvePrograms(sc);

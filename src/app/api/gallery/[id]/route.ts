@@ -18,7 +18,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   try {
     const buf = await readUpload(img.storedName);
     return new Response(new Uint8Array(buf), {
-      headers: { "Content-Type": img.mimeType ?? "image/jpeg", "Cache-Control": hidden ? "private, no-store" : "public, max-age=3600" },
+      headers: { "Content-Type": img.mimeType ?? "image/jpeg", "Cache-Control": hidden ? "private, no-store" : "public, max-age=86400, stale-while-revalidate=604800" },
     });
   } catch {
     return NextResponse.json({ error: "file missing" }, { status: 404 });

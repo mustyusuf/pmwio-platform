@@ -35,7 +35,16 @@ const securityHeaders = [
 
 const nextConfig: NextConfig = {
   async headers() {
-    return [{ source: "/:path*", headers: securityHeaders }];
+    return [
+      { source: "/:path*", headers: securityHeaders },
+      // Files in /public default to "revalidate on every use", which costs a
+      // round trip per image per page view. These rarely change; a day of
+      // caching (and a week of stale-while-revalidate) makes repeat views instant.
+      {
+        source: "/:file(.*\\.(?:png|jpg|jpeg|webp|svg|ico))",
+        headers: [{ key: "Cache-Control", value: "public, max-age=86400, stale-while-revalidate=604800" }],
+      },
+    ];
   },
   // better-sqlite3 is a native module — keep it out of the bundler so it loads
   // directly from node_modules at runtime.
