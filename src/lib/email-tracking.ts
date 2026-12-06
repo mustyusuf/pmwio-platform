@@ -186,15 +186,47 @@ const AUTO_RETRY_WINDOW_MS = 7 * 24 * 3600 * 1000; // a challenge week
 export async function retryRecentFailures() {
   // No point (and no attempts to spend) while email isn't configured.
   if (!isEmailConfigured()) return;
-  const campaigns = await prisma.emailCampaign.findMany({
-    where: {
-      kind: { in: AUTO_RETRY_KINDS },
-      failed: { gt: 0 },
-      createdAt: { gt: new Date(Date.now() - AUTO_RETRY_WINDOW_MS) },
-    },
-    select: { id: true },
-  });
-  for (const { id } of campaigns) {
+  for (const id of await pickAutoRetryCampaigns()) {
     await retryFailedDeliveries(id, { maxAttempts: AUTO_RETRY_MAX_ATTEMPTS, notTriedSince: new Date(Date.now() - AUTO_RETRY_MIN_GAP_MS) });
   }
+}
+
+/**
+ * Which failed campaigns are still worth re-sending on their own. Only the
+ * newest campaign per verse and kind (an admin pressing "Email members" again
+ * would otherwise mean two copies go out once the mail works), and only while
+ * the email is still relevant: an announcement or reminder for the verse that
+ * is live now, or a heads-up for a verse that hasn't started yet. A reminder to
+ * recite last week's verse is just noise. Admins can still retry any campaign
+ * by hand from the Email Delivery page.
+ */
+export async function pickAutoRetryCampaigns(): Promise<string[]> {
+  const now = new Date();
+  const [campaigns, live] = await Promise.all([
+    prisma.emailCampaign.findMany({
+      where: { kind: { in: AUTO_RETRY_KINDS }, createdAt: { gt: new Date(now.getTime() - AUTO_RETRY_WINDOW_MS) } },
+      orderBy: { createdAt: "desc" },
+      select: { id: true, kind: true, refId: true, failed: true },
+    }),
+    prisma.verse.findFirst({ where: { publishedAt: { not: null }, weekOf: { lte: now } }, orderBy: { weekOf: "desc" }, select: { id: true } }),
+  ]);
+  const seen = new Set<string>();
+  const upcoming = new Set(
+    (
+      await prisma.verse.findMany({
+        where: { id: { in: campaigns.filter((c) => c.kind === "VERSE_UPCOMING" && c.refId).map((c) => c.refId as string) }, weekOf: { gt: now } },
+        select: { id: true },
+      })
+    ).map((v) => v.id),
+  );
+  const picked: string[] = [];
+  for (const c of campaigns) {
+    const key = `${c.kind}:${c.refId ?? c.id}`;
+    if (seen.has(key)) continue; // an older send for the same verse
+    seen.add(key);
+    if (c.failed === 0 || !c.refId) continue;
+    const relevant = c.kind === "VERSE_UPCOMING" ? upcoming.has(c.refId) : c.refId === live?.id;
+    if (relevant) picked.push(c.id);
+  }
+  return picked;
 }
