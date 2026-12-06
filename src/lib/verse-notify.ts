@@ -2,7 +2,7 @@ import { prisma } from "@/lib/db";
 import { ROLES } from "@/lib/roles";
 import { isEmailConfigured } from "@/lib/email";
 import { sendTrackedBulk } from "@/lib/email-tracking";
-import { weeklyVerseLive } from "@/lib/email-templates";
+import { weeklyVerseLive, weeklyVerseUpcoming } from "@/lib/email-templates";
 
 /**
  * Emails every active member that a verse is open for recitation (#35),
@@ -20,6 +20,30 @@ export async function emailVerseToMembers(verse: { id: string; reference: string
     refId: verse.id,
     triggeredById,
     mail: weeklyVerseLive(verse.reference, verse.translation),
+    recipients: members,
+  });
+}
+
+/**
+ * Emails every active member about a verse whose challenge week hasn't begun,
+ * so an admin can announce it right after uploading. It doesn't touch
+ * Verse.notifiedAt: the normal "this week's verse is live" announcement still
+ * goes out automatically when the week starts.
+ */
+export async function emailUpcomingVerseToMembers(
+  verse: { id: string; reference: string; translation: string; weekOf: Date },
+  triggeredById?: string,
+) {
+  const members = await prisma.user.findMany({
+    where: { active: true, role: ROLES.MEMBER },
+    select: { email: true, name: true },
+  });
+  return sendTrackedBulk({
+    kind: "VERSE_UPCOMING",
+    label: verse.reference,
+    refId: verse.id,
+    triggeredById,
+    mail: weeklyVerseUpcoming(verse.reference, verse.translation, verse.weekOf),
     recipients: members,
   });
 }

@@ -10,10 +10,11 @@ import { dispatchEmail, isEmailConfigured, orgEmailAddress, type DeliveryOutcome
 // bounce or a spam-folder landing happens after that and isn't visible to us.
 // ---------------------------------------------------------------------------
 
-export type CampaignKind = "VERSE_LIVE" | "VERSE_REMINDER" | "MONTHLY_RECAP" | "MONTHLY_CONGRATS" | "BROADCAST";
+export type CampaignKind = "VERSE_LIVE" | "VERSE_UPCOMING" | "VERSE_REMINDER" | "MONTHLY_RECAP" | "MONTHLY_CONGRATS" | "BROADCAST";
 
 export const CAMPAIGN_KIND_LABEL: Record<string, string> = {
   VERSE_LIVE: "Weekly verse announcement",
+  VERSE_UPCOMING: "Upcoming verse notice",
   VERSE_REMINDER: "Weekly verse reminder",
   MONTHLY_RECAP: "Monthly top 10 (all members)",
   MONTHLY_CONGRATS: "Top 10 congratulations",
@@ -154,7 +155,12 @@ export async function retryFailedDeliveries(
     const outcome = outcomes.get(d.email) ?? { ok: false, error: "No result from the mail server." };
     await prisma.emailDelivery.update({
       where: { id: d.id },
-      data: { status: outcome.ok ? "SENT" : "FAILED", error: outcome.ok ? null : outcome.error ?? "Unknown error", attempts: { increment: 1 } },
+      data: {
+        status: outcome.ok ? "SENT" : "FAILED",
+        error: outcome.ok ? null : outcome.error ?? "Unknown error",
+        // A wrong mail password says nothing about this recipient, so it doesn't use up a try.
+        ...(!outcome.ok && outcome.fatal ? {} : { attempts: { increment: 1 } }),
+      },
     });
   }
   const [sent, failedNow] = await Promise.all([
@@ -165,7 +171,7 @@ export async function retryFailedDeliveries(
   return { retried: failed.length, sent: failed.filter((d) => outcomes.get(d.email)?.ok).length };
 }
 
-const AUTO_RETRY_KINDS = ["VERSE_LIVE", "VERSE_REMINDER"];
+const AUTO_RETRY_KINDS = ["VERSE_LIVE", "VERSE_UPCOMING", "VERSE_REMINDER"];
 const AUTO_RETRY_MAX_ATTEMPTS = 5; // the first send counts as attempt 1
 const AUTO_RETRY_MIN_GAP_MS = 30 * 60 * 1000;
 const AUTO_RETRY_WINDOW_MS = 7 * 24 * 3600 * 1000; // a challenge week

@@ -10,7 +10,7 @@ import { ROLES } from "@/lib/roles";
 import { saveAudioUpload, downloadAudio } from "@/lib/uploads";
 import { getSurah, audioUrl, verseReference, fetchVerseText } from "@/lib/quran-source";
 import { getMemberStanding } from "@/lib/leaderboard";
-import { emailVerseToMembers, notifyMembersOfLiveVerse } from "@/lib/verse-notify";
+import { emailUpcomingVerseToMembers, emailVerseToMembers, notifyMembersOfLiveVerse } from "@/lib/verse-notify";
 import { emailReminderToPending } from "@/lib/verse-email";
 import { isEmailConfigured, send } from "@/lib/email";
 import { recitationReceived } from "@/lib/email-templates";
@@ -189,6 +189,36 @@ export async function emailVerseToAllMembers(_prev: EmailVerseState, formData: F
     warning: summary.failed > 0,
     message: summary.failed === 0
       ? `Emailed ${summary.sent} member${summary.sent === 1 ? "" : "s"}.`
+      : `Emailed ${summary.sent} of ${summary.total} members — ${summary.failed} failed. See the delivery log to retry.`,
+  };
+}
+
+/**
+ * Emails members about a published verse whose week hasn't started yet — for an
+ * admin who uploads the verse ahead of time and wants members told straight
+ * away. The automatic "now open" announcement still goes out when the week begins.
+ */
+export async function emailUpcomingVerseAction(_prev: EmailVerseState, formData: FormData): Promise<EmailVerseState> {
+  const me = await requireAdmin();
+  const verse = await prisma.verse.findUnique({ where: { id: String(formData.get("id")) } });
+  if (!verse) return { error: "That verse no longer exists." };
+  if (!verse.publishedAt) return { error: "Publish the verse first." };
+  if (verse.weekOf <= new Date()) return { error: "This verse's week has already started — use the Live verse's email button instead." };
+  if (!isEmailConfigured()) return { error: "Email isn't set up on this server (SMTP settings are missing), so nothing can be sent." };
+
+  const summary = await emailUpcomingVerseToMembers(verse, me.id);
+  if (!summary) return { error: "There are no active members to email." };
+
+  await prisma.activityLog.create({
+    data: { userId: me.id, action: "VERSE_EMAILED", detail: `${verse.reference} (upcoming) — ${summary.sent} of ${summary.total} delivered` },
+  });
+  revalidateQuran();
+  revalidatePath("/dashboard/email-log");
+  return {
+    ok: summary.failed === 0,
+    warning: summary.failed > 0,
+    message: summary.failed === 0
+      ? `Emailed ${summary.sent} member${summary.sent === 1 ? "" : "s"} about the upcoming verse.`
       : `Emailed ${summary.sent} of ${summary.total} members — ${summary.failed} failed. See the delivery log to retry.`,
   };
 }

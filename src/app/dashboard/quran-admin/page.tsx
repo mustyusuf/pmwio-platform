@@ -7,7 +7,7 @@ import { PageHeader } from "@/components/dashboard/PageHeader";
 import { Panel, formatDate } from "@/components/dashboard/ui";
 import { VerseCreateForm } from "@/components/dashboard/VerseForm";
 import { DeleteVerseButton } from "@/components/dashboard/DeleteVerseButton";
-import { EmailVerseButton } from "@/components/dashboard/EmailVerseButton";
+import { EmailUpcomingVerseButton, EmailVerseButton } from "@/components/dashboard/EmailVerseButton";
 import { formatDateTime } from "@/lib/format";
 import { togglePublishVerse } from "@/app/actions/quran";
 
@@ -34,13 +34,14 @@ export default async function QuranAdminPage() {
   ]);
   // Latest announcement email per verse, so the admin can see how it went.
   const campaigns = await prisma.emailCampaign.findMany({
-    where: { kind: { in: ["VERSE_LIVE", "VERSE_REMINDER"] }, refId: { in: verses.map((v) => v.id) } },
+    where: { kind: { in: ["VERSE_LIVE", "VERSE_UPCOMING", "VERSE_REMINDER"] }, refId: { in: verses.map((v) => v.id) } },
     orderBy: { createdAt: "desc" },
   });
   const lastEmail = new Map<string, (typeof campaigns)[number]>();
   const lastReminder = new Map<string, (typeof campaigns)[number]>();
+  const lastUpcoming = new Map<string, (typeof campaigns)[number]>();
   for (const c of campaigns) {
-    const latest = c.kind === "VERSE_REMINDER" ? lastReminder : lastEmail;
+    const latest = c.kind === "VERSE_REMINDER" ? lastReminder : c.kind === "VERSE_UPCOMING" ? lastUpcoming : lastEmail;
     if (c.refId && !latest.has(c.refId)) latest.set(c.refId, c);
   }
   const liveVerseId = verses.find((v) => v.publishedAt && v.weekOf <= new Date())?.id;
@@ -118,6 +119,9 @@ export default async function QuranAdminPage() {
                         last={summarize(lastEmail.get(v.id))}
                         lastReminder={summarize(lastReminder.get(v.id))}
                       />
+                    )}
+                    {status === "Scheduled" && (
+                      <EmailUpcomingVerseButton id={v.id} memberCount={memberCount} last={summarize(lastUpcoming.get(v.id))} />
                     )}
                     <audio controls src={`/api/verses/${v.id}/audio`} className="mt-3 w-full" />
                   </li>

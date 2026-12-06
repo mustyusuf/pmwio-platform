@@ -701,6 +701,21 @@ export function weeklyVerseLive(reference: string, translation: string): Mail {
   });
 }
 
+// Sent by an admin ahead of time, when a verse is scheduled for a coming week
+export function weeklyVerseUpcoming(reference: string, translation: string, opensOn: Date): Mail {
+  const when = new Intl.DateTimeFormat("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric", timeZone: "Africa/Lagos" }).format(opensOn);
+  return layout({
+    subject: `Coming up in the Qur'an Challenge — ${reference}`,
+    heading: `Next verse: ${reference}`,
+    body: [
+      `The next verse of the Qur'an Challenge opens for recitation on <strong>${escapeText(when)}</strong>. Take time to prepare, and we'll remind you again when it opens.`,
+      `<em>${escapeText(translation)}</em>`,
+    ],
+    cta: { label: "Open the Qur'an Challenge", url: DASHBOARD() + "/quran" },
+    footnote: "You can record or upload your recitation once the week begins.",
+  });
+}
+
 // #36 — member, confirmation that their recitation was received
 export function recitationReceived(name: string, reference: string, totalCount: number, streak: number): Mail {
   return layout({
