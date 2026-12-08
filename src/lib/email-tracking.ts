@@ -25,7 +25,26 @@ export type Recipient = { email: string; name?: string | null };
 
 type CampaignMeta = { kind: CampaignKind; label: string; refId?: string; triggeredById?: string | null };
 
-export type CampaignSummary = { id: string; total: number; sent: number; failed: number };
+/** `held` is the part of `failed` that was never attempted: it's waiting for the hourly sending allowance. */
+export type CampaignSummary = { id: string; total: number; sent: number; failed: number; held: number };
+
+/** Why a recipient hasn't been emailed yet (shown in the delivery log). */
+export const HELD_BACK = "Waiting its turn — the mail host only allows a limited number of emails per hour. It will send automatically.";
+
+// Shared hosting caps how many emails a domain may send per hour (150 on this
+// one) and silently discards the rest, so a 230-member blast loses members.
+// Stay comfortably under it: whatever doesn't fit this hour waits and goes out
+// automatically in the next ticks. Lower or raise it with EMAIL_MAX_PER_HOUR.
+function hourlyLimit() {
+  const n = Number(process.env.EMAIL_MAX_PER_HOUR);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 100;
+}
+
+/** How many more emails may go out in this hour's allowance. */
+async function sendBudget() {
+  const used = await prisma.emailDelivery.count({ where: { status: "SENT", updatedAt: { gt: new Date(Date.now() - 3600_000) } } });
+  return Math.max(0, hourlyLimit() - used);
+}
 
 function dedupe(recipients: Recipient[]) {
   const seen = new Map<string, Recipient>();
@@ -46,8 +65,14 @@ export async function sendTrackedBulk(meta: CampaignMeta & { mail: Mail; recipie
   const recipients = dedupe(meta.recipients);
   if (recipients.length === 0) return null;
 
-  const { outcomes } = await dispatchEmail({ to: orgEmailAddress(), bcc: recipients.map((r) => r.email), ...meta.mail });
-  const results = recipients.map((r) => outcomes.get(r.email) ?? { ok: false, error: "No result from the mail server." });
+  // Only what fits in this hour's allowance goes now; the rest are queued.
+  const budget = await sendBudget();
+  const now = recipients.slice(0, budget);
+  const held = recipients.length - now.length;
+  const outcomes = now.length > 0 ? (await dispatchEmail({ to: orgEmailAddress(), bcc: now.map((r) => r.email), ...meta.mail })).outcomes : new Map<string, DeliveryOutcome>();
+  const results: DeliveryOutcome[] = recipients.map((r, i) =>
+    i < now.length ? outcomes.get(r.email) ?? { ok: false, error: "No result from the mail server." } : { ok: false, error: HELD_BACK },
+  );
   const counts = tally(results);
 
   const campaign = await prisma.emailCampaign.create({
@@ -67,11 +92,12 @@ export async function sendTrackedBulk(meta: CampaignMeta & { mail: Mail; recipie
           name: r.name ?? null,
           status: results[i].ok ? "SENT" : "FAILED",
           error: results[i].ok ? null : results[i].error ?? "Unknown error",
+          attempts: i < now.length ? 1 : 0,
         })),
       },
     },
   });
-  return { id: campaign.id, total: recipients.length, ...counts };
+  return { id: campaign.id, total: recipients.length, ...counts, held };
 }
 
 /** A different email per person (e.g. congratulations), logged per recipient. */
@@ -80,12 +106,18 @@ export async function sendTrackedIndividual(
 ): Promise<CampaignSummary | null> {
   if (meta.items.length === 0) return null;
 
-  const rows: { email: string; name: string | null; outcome: DeliveryOutcome; mail: Mail }[] = [];
+  let budget = await sendBudget();
+  const rows: { email: string; name: string | null; outcome: DeliveryOutcome; mail: Mail; attempted: boolean }[] = [];
   for (const { recipient, mail } of meta.items) {
     const email = recipient.email.trim().toLowerCase();
     if (!email) continue;
+    if (budget <= 0) {
+      rows.push({ email, name: recipient.name ?? null, outcome: { ok: false, error: HELD_BACK }, mail, attempted: false });
+      continue;
+    }
+    budget--;
     const { outcomes } = await dispatchEmail({ to: email, ...mail });
-    rows.push({ email, name: recipient.name ?? null, outcome: outcomes.get(email) ?? { ok: false, error: "No result from the mail server." }, mail });
+    rows.push({ email, name: recipient.name ?? null, outcome: outcomes.get(email) ?? { ok: false, error: "No result from the mail server." }, mail, attempted: true });
   }
   if (rows.length === 0) return null;
   const counts = tally(rows.map((r) => r.outcome));
@@ -107,12 +139,13 @@ export async function sendTrackedIndividual(
           name: r.name,
           status: r.outcome.ok ? "SENT" : "FAILED",
           error: r.outcome.ok ? null : r.outcome.error ?? "Unknown error",
+          attempts: r.attempted ? 1 : 0,
           payload: JSON.stringify(r.mail),
         })),
       },
     },
   });
-  return { id: campaign.id, total: rows.length, ...counts };
+  return { id: campaign.id, total: rows.length, ...counts, held: rows.filter((r) => !r.attempted).length };
 }
 
 /** Tries again for every recipient of a campaign whose email failed. */
@@ -120,7 +153,7 @@ export async function retryFailedDeliveries(
   campaignId: string,
   /** For automatic retries: skip recipients already tried this many times or tried too recently. */
   limits?: { maxAttempts: number; notTriedSince: Date },
-): Promise<{ retried: number; sent: number } | null> {
+): Promise<{ retried: number; sent: number; held: number } | null> {
   const campaign = await prisma.emailCampaign.findUnique({
     where: { id: campaignId },
     include: {
@@ -134,12 +167,18 @@ export async function retryFailedDeliveries(
   });
   if (!campaign) return null;
   const failed = campaign.deliveries;
-  if (failed.length === 0) return { retried: 0, sent: 0 };
+  if (failed.length === 0) return { retried: 0, sent: 0, held: 0 };
+
+  // Same hourly allowance as a fresh send: what doesn't fit stays queued, untouched.
+  let budget = await sendBudget();
+  const shared = failed.filter((d) => !d.payload).slice(0, budget);
+  budget -= shared.length;
+  const personal = failed.filter((d) => d.payload).slice(0, Math.max(0, budget));
+  const attempt = [...shared, ...personal];
+  const held = failed.length - attempt.length;
+  if (attempt.length === 0) return { retried: 0, sent: 0, held };
 
   const outcomes = new Map<string, DeliveryOutcome>();
-  const personal = failed.filter((d) => d.payload);
-  const shared = failed.filter((d) => !d.payload);
-
   if (shared.length > 0) {
     const mail = { subject: campaign.subject, html: campaign.html, text: campaign.text };
     const result = await dispatchEmail({ to: orgEmailAddress(), bcc: shared.map((d) => d.email), ...mail });
@@ -151,7 +190,7 @@ export async function retryFailedDeliveries(
     outcomes.set(d.email, result.outcomes.get(d.email) ?? { ok: false, error: "No result from the mail server." });
   }
 
-  for (const d of failed) {
+  for (const d of attempt) {
     const outcome = outcomes.get(d.email) ?? { ok: false, error: "No result from the mail server." };
     await prisma.emailDelivery.update({
       where: { id: d.id },
@@ -168,10 +207,10 @@ export async function retryFailedDeliveries(
     prisma.emailDelivery.count({ where: { campaignId, status: "FAILED" } }),
   ]);
   await prisma.emailCampaign.update({ where: { id: campaignId }, data: { sent, failed: failedNow } });
-  return { retried: failed.length, sent: failed.filter((d) => outcomes.get(d.email)?.ok).length };
+  return { retried: attempt.length, sent: attempt.filter((d) => outcomes.get(d.email)?.ok).length, held };
 }
 
-const AUTO_RETRY_KINDS = ["VERSE_LIVE", "VERSE_UPCOMING", "VERSE_REMINDER"];
+const AUTO_RETRY_KINDS = ["VERSE_LIVE", "VERSE_UPCOMING", "VERSE_REMINDER", "MONTHLY_RECAP", "MONTHLY_CONGRATS"];
 const AUTO_RETRY_MAX_ATTEMPTS = 5; // the first send counts as attempt 1
 const AUTO_RETRY_MIN_GAP_MS = 30 * 60 * 1000;
 const AUTO_RETRY_WINDOW_MS = 7 * 24 * 3600 * 1000; // a challenge week
@@ -206,7 +245,7 @@ export async function pickAutoRetryCampaigns(): Promise<string[]> {
     prisma.emailCampaign.findMany({
       where: { kind: { in: AUTO_RETRY_KINDS }, createdAt: { gt: new Date(now.getTime() - AUTO_RETRY_WINDOW_MS) } },
       orderBy: { createdAt: "desc" },
-      select: { id: true, kind: true, refId: true, failed: true },
+      select: { id: true, kind: true, refId: true, label: true, failed: true },
     }),
     prisma.verse.findFirst({ where: { publishedAt: { not: null }, weekOf: { lte: now } }, orderBy: { weekOf: "desc" }, select: { id: true } }),
   ]);
@@ -221,10 +260,15 @@ export async function pickAutoRetryCampaigns(): Promise<string[]> {
   );
   const picked: string[] = [];
   for (const c of campaigns) {
-    const key = `${c.kind}:${c.refId ?? c.id}`;
+    const key = `${c.kind}:${c.refId ?? c.label}`;
     if (seen.has(key)) continue; // an older send for the same verse
     seen.add(key);
-    if (c.failed === 0 || !c.refId) continue;
+    if (c.failed === 0) continue;
+    // Monthly emails aren't tied to a verse: the newest one per month is always worth finishing.
+    if (!c.refId) {
+      picked.push(c.id);
+      continue;
+    }
     const relevant = c.kind === "VERSE_UPCOMING" ? upcoming.has(c.refId) : c.refId === live?.id;
     if (relevant) picked.push(c.id);
   }

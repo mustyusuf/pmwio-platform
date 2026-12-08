@@ -52,8 +52,8 @@ export default async function EmailCampaignPage({ params }: { params: Promise<{ 
                   <td className="py-2.5 pr-3 font-medium text-brand-950">{d.name ?? "—"}</td>
                   <td className="py-2.5 pr-3 text-brand-900/70">{d.email}</td>
                   <td className="py-2.5 pr-3">
-                    <span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${d.status === "SENT" ? "bg-emerald-100 text-emerald-800" : "bg-red-100 text-red-700"}`}>
-                      {d.status === "SENT" ? "Delivered" : "Failed"}
+                    <span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${d.status === "SENT" ? "bg-emerald-100 text-emerald-800" : d.attempts === 0 ? "bg-amber-100 text-amber-800" : "bg-red-100 text-red-700"}`}>
+                      {d.status === "SENT" ? "Delivered" : d.attempts === 0 ? "Queued" : "Failed"}
                     </span>
                   </td>
                   <td className="py-2.5 text-xs text-brand-900/60">{d.error ?? (d.attempts > 1 ? `Delivered on attempt ${d.attempts}` : "")}</td>

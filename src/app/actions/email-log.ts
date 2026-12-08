@@ -19,6 +19,9 @@ export async function retryEmailCampaign(_prev: RetryState, formData: FormData):
   const id = String(formData.get("id"));
   const result = await retryFailedDeliveries(id);
   if (!result) return { error: "That email record no longer exists." };
+  if (result.retried === 0 && result.held > 0) {
+    return { error: `The mail host's hourly sending limit is used up for now. ${result.held} recipient${result.held === 1 ? " is" : "s are"} queued and will go out automatically within the hour.` };
+  }
   if (result.retried === 0) return { error: "Nothing to retry — every recipient already received it." };
 
   const campaign = await prisma.emailCampaign.findUnique({ where: { id }, select: { kind: true, label: true } });
@@ -29,11 +32,12 @@ export async function retryEmailCampaign(_prev: RetryState, formData: FormData):
   revalidatePath("/dashboard/email-log");
   revalidatePath("/dashboard/quran-admin");
   const stillFailing = result.retried - result.sent;
+  const queued = result.held > 0 ? ` ${result.held} more ${result.held === 1 ? "is" : "are"} queued and will send automatically (the mail host limits emails per hour).` : "";
   return {
     ok: true,
-    message: stillFailing === 0
-      ? `Delivered to all ${result.sent} recipient${result.sent === 1 ? "" : "s"} that failed.`
-      : `Delivered ${result.sent} of ${result.retried}; ${stillFailing} still failing.`,
+    message: (stillFailing === 0
+      ? `Delivered to ${result.sent} recipient${result.sent === 1 ? "" : "s"}.`
+      : `Delivered ${result.sent} of ${result.retried}; ${stillFailing} still failing.`) + queued,
   };
 }
 

@@ -149,6 +149,16 @@ export async function togglePublishVerse(formData: FormData) {
 
 export type EmailVerseState = { ok?: boolean; warning?: boolean; error?: string; message?: string } | null;
 
+/** Result text for a member email: delivered now, queued for the hourly allowance, or failed. */
+function sendResult(summary: { total: number; sent: number; failed: number; held: number }, done: string): EmailVerseState {
+  const failedNow = summary.failed - summary.held;
+  const parts = [failedNow === 0 && summary.held === 0 ? done : `Emailed ${summary.sent} of ${summary.total} members now.`];
+  if (summary.held > 0) parts.push(`${summary.held} more will go out automatically over the next hours (the mail host limits emails per hour).`);
+  if (failedNow > 0) parts.push(`${failedNow} failed — see the delivery log to retry.`);
+  return { ok: failedNow === 0 && summary.held === 0, warning: failedNow > 0 || summary.held > 0, message: parts.join(" ") };
+}
+
+
 /**
  * Manually emails the current week's verse to every active member. For when
  * the automatic announcement was missed or failed (late upload, SMTP trouble).
@@ -174,9 +184,13 @@ export async function emailVerseToAllMembers(_prev: EmailVerseState, formData: F
     await notifyMembersOfLiveVerse();
     campaignId = (await prisma.emailCampaign.findFirst({ where: { kind: "VERSE_LIVE", refId: verse.id }, orderBy: { createdAt: "desc" }, select: { id: true } }))?.id;
   }
-  const summary = campaignId
-    ? await prisma.emailCampaign.findUnique({ where: { id: campaignId }, select: { id: true, total: true, sent: true, failed: true } })
-    : await emailVerseToMembers(verse, me.id);
+  let summary: Awaited<ReturnType<typeof emailVerseToMembers>> = null;
+  if (campaignId) {
+    const c = await prisma.emailCampaign.findUnique({ where: { id: campaignId }, select: { id: true, total: true, sent: true, failed: true } });
+    if (c) summary = { ...c, held: await prisma.emailDelivery.count({ where: { campaignId, status: "FAILED", attempts: 0 } }) };
+  } else {
+    summary = await emailVerseToMembers(verse, me.id);
+  }
   if (!summary) return { error: "There are no active members to email." };
 
   await prisma.activityLog.create({
@@ -184,13 +198,7 @@ export async function emailVerseToAllMembers(_prev: EmailVerseState, formData: F
   });
   revalidateQuran();
   revalidatePath("/dashboard/email-log");
-  return {
-    ok: summary.failed === 0,
-    warning: summary.failed > 0,
-    message: summary.failed === 0
-      ? `Emailed ${summary.sent} member${summary.sent === 1 ? "" : "s"}.`
-      : `Emailed ${summary.sent} of ${summary.total} members — ${summary.failed} failed. See the delivery log to retry.`,
-  };
+  return sendResult(summary, `Emailed ${summary.sent} member${summary.sent === 1 ? "" : "s"}.`);
 }
 
 /**
@@ -214,13 +222,7 @@ export async function emailUpcomingVerseAction(_prev: EmailVerseState, formData:
   });
   revalidateQuran();
   revalidatePath("/dashboard/email-log");
-  return {
-    ok: summary.failed === 0,
-    warning: summary.failed > 0,
-    message: summary.failed === 0
-      ? `Emailed ${summary.sent} member${summary.sent === 1 ? "" : "s"} about the upcoming verse.`
-      : `Emailed ${summary.sent} of ${summary.total} members — ${summary.failed} failed. See the delivery log to retry.`,
-  };
+  return sendResult(summary, `Emailed ${summary.sent} member${summary.sent === 1 ? "" : "s"} about the upcoming verse.`);
 }
 
 /**
@@ -248,13 +250,7 @@ export async function emailReminderToPendingMembers(_prev: EmailVerseState, form
   });
   revalidateQuran();
   revalidatePath("/dashboard/email-log");
-  return {
-    ok: summary.failed === 0,
-    warning: summary.failed > 0,
-    message: summary.failed === 0
-      ? `Reminded ${summary.sent} member${summary.sent === 1 ? "" : "s"} who haven't submitted.`
-      : `Reminded ${summary.sent} of ${summary.total} members — ${summary.failed} failed. See the delivery log to retry.`,
-  };
+  return sendResult(summary, `Reminded ${summary.sent} member${summary.sent === 1 ? "" : "s"} who haven't submitted.`);
 }
 
 export async function deleteVerse(formData: FormData) {
