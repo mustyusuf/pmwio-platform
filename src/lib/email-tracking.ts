@@ -176,6 +176,13 @@ export async function retryFailedDeliveries(
   const personal = failed.filter((d) => d.payload).slice(0, Math.max(0, budget));
   const attempt = [...shared, ...personal];
   const held = failed.length - attempt.length;
+  // Anyone left waiting is queued, not failing: say so (clearing an old error such as a
+  // login rejection) and reset their tries so the automatic follow-up always picks them up.
+  const attemptIds = new Set(attempt.map((d) => d.id));
+  const waiting = failed.filter((d) => !attemptIds.has(d.id) && d.error !== HELD_BACK);
+  if (waiting.length > 0) {
+    await prisma.emailDelivery.updateMany({ where: { id: { in: waiting.map((d) => d.id) } }, data: { error: HELD_BACK, attempts: 0 } });
+  }
   if (attempt.length === 0) return { retried: 0, sent: 0, held };
 
   const outcomes = new Map<string, DeliveryOutcome>();
