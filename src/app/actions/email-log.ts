@@ -37,12 +37,12 @@ export async function retryEmailCampaign(_prev: RetryState, formData: FormData):
   };
 }
 
-export type ConnectionState = { ok?: boolean; error?: string } | null;
+export type ConnectionState = { ok?: boolean; error?: string; settings?: string } | null;
 
 /** Logs in to the mail server (sending nothing) so an admin can confirm the email settings work. */
 export async function testEmailConnection(): Promise<ConnectionState> {
   const me = await getCurrentUser();
   if (!me || !(me.role === ROLES.ADMIN || me.role === ROLES.EXECUTIVE)) redirect("/dashboard");
   const result = await checkSmtpConnection();
-  return result.ok ? { ok: true } : { error: result.error };
+  return result.ok ? { ok: true, settings: result.settings } : { error: result.error, settings: result.settings };
 }

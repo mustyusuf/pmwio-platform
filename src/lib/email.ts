@@ -12,10 +12,12 @@ import { appUrl } from "@/lib/paystack";
 // (logging them) and returns quietly when SMTP is not configured.
 // ---------------------------------------------------------------------------
 
-const SMTP_HOST = process.env.SMTP_HOST;
-const SMTP_PORT = Number(process.env.SMTP_PORT ?? 465);
-const SMTP_USER = process.env.SMTP_USER;
-const SMTP_PASS = process.env.SMTP_PASS;
+// Trimmed: a space or newline pasted along with the value in the hosting panel
+// makes a correct password look wrong to the mail server.
+const SMTP_HOST = process.env.SMTP_HOST?.trim();
+const SMTP_PORT = Number(process.env.SMTP_PORT?.trim() || 465);
+const SMTP_USER = process.env.SMTP_USER?.trim();
+const SMTP_PASS = process.env.SMTP_PASS?.trim();
 // Implicit TLS on 465 (cPanel's recommended setting); STARTTLS otherwise.
 const SMTP_SECURE = process.env.SMTP_SECURE ? process.env.SMTP_SECURE === "true" : SMTP_PORT === 465;
 // The From header. Shared hosts reject mail whose From address doesn't belong
@@ -139,14 +141,20 @@ export async function dispatchEmail({ to, subject, html, text, replyTo, bcc }: S
   return { configured: true, threw, outcomes };
 }
 
+/** What the running app is configured to log in with (never the password itself), to spot a typo or a cut-off password. */
+function describeSmtpSettings() {
+  return `Server ${SMTP_HOST ?? "(not set)"}:${SMTP_PORT} · username ${SMTP_USER ?? "(not set)"} · password ${SMTP_PASS ? `${SMTP_PASS.length} characters` : "(not set)"}`;
+}
+
 /** Connects and logs in to the mail server without sending anything — for the admin's "Check email connection" button. */
-export async function checkSmtpConnection(): Promise<{ ok: true } | { ok: false; error: string }> {
-  if (!isEmailConfigured()) return { ok: false, error: NOT_CONFIGURED };
+export async function checkSmtpConnection(): Promise<{ ok: true; settings: string } | { ok: false; error: string; settings: string }> {
+  const settings = describeSmtpSettings();
+  if (!isEmailConfigured()) return { ok: false, error: NOT_CONFIGURED, settings };
   try {
     await transport().verify();
-    return { ok: true };
+    return { ok: true, settings };
   } catch (err) {
-    return { ok: false, error: isAuthError(err) ? AUTH_FAILED : errorText(err) };
+    return { ok: false, error: isAuthError(err) ? AUTH_FAILED : errorText(err), settings };
   }
 }
 

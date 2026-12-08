@@ -18,6 +18,7 @@ export function CheckEmailConnection() {
       </button>
       {state?.ok && <p className="text-sm font-medium text-emerald-800">Connected — the mail server accepted the login. Emails can be sent.</p>}
       {state?.error && <p className="text-sm font-medium text-red-700">{state.error}</p>}
+      {state?.settings && <p className="text-xs text-brand-900/60">The app is using: {state.settings}</p>}
     </form>
   );
 }
