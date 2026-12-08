@@ -40,7 +40,14 @@ export function orgEmailAddress(): string {
 
 // One pooled connection per process: broadcasts send many messages back to
 // back, and re-handshaking TLS for each is what makes SMTP slow.
-const globalForMail = globalThis as unknown as { smtpTransport?: Transporter };
+const globalForMail = globalThis as unknown as { smtpTransport?: Transporter; authBlockedUntil?: number };
+
+// After the mail host refuses our login, stop knocking for a while. Every
+// further failed login looks like a password-guessing attack and can extend a
+// block the host has put on this server, and the retries would fail anyway.
+// Waiting recipients are retried automatically afterwards; "Check email
+// connection" tries immediately and lifts the pause when it gets in.
+const AUTH_BACKOFF_MS = 30 * 60 * 1000;
 function transport(): Transporter {
   if (!globalForMail.smtpTransport) {
     globalForMail.smtpTransport = nodemailer.createTransport({
@@ -107,6 +114,11 @@ export async function dispatchEmail({ to, subject, html, text, replyTo, bcc }: S
   if (bccRecipients.length === 0) batches.push(undefined);
   for (let i = 0; i < bccRecipients.length; i += BCC_BATCH_SIZE) batches.push(bccRecipients.slice(i, i + BCC_BATCH_SIZE));
 
+  if (Date.now() < (globalForMail.authBlockedUntil ?? 0)) {
+    for (const m of tracked) outcomes.set(m.toLowerCase(), { ok: false, error: AUTH_FAILED, fatal: true });
+    return { configured: true, threw: true, outcomes };
+  }
+
   let threw = false;
   for (const batch of batches) {
     const members = (batch ?? recipients).map((r) => r.toLowerCase());
@@ -128,6 +140,7 @@ export async function dispatchEmail({ to, subject, html, text, replyTo, bcc }: S
       console.error(`[email] send failed for "${subject}":`, err);
       threw = true;
       if (isAuthError(err)) {
+        globalForMail.authBlockedUntil = Date.now() + AUTH_BACKOFF_MS;
         // Wrong credentials fail every batch the same way, and each try is one
         // more failed login against the mail server — so stop after the first.
         for (const m of [...tracked].map((r) => r.toLowerCase())) {
@@ -152,8 +165,10 @@ export async function checkSmtpConnection(): Promise<{ ok: true; settings: strin
   if (!isEmailConfigured()) return { ok: false, error: NOT_CONFIGURED, settings };
   try {
     await transport().verify();
+    globalForMail.authBlockedUntil = 0;
     return { ok: true, settings };
   } catch (err) {
+    if (isAuthError(err)) globalForMail.authBlockedUntil = Date.now() + AUTH_BACKOFF_MS;
     return { ok: false, error: isAuthError(err) ? AUTH_FAILED : errorText(err), settings };
   }
 }
